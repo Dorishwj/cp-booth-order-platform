@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>摊位点单</title>
+  <link rel="stylesheet" href="/public/styles.css">
+</head>
+<body class="shop-body">
+  <header class="shop-hero">
+    <img id="boothLogo" class="booth-logo" alt="" hidden>
+    <div class="booth-copy">
+      <h1 id="boothName">摊位点单</h1>
+      <p id="welcome">欢迎光临</p>
+    </div>
+  </header>
+
+  <section id="orderingBanner" class="ordering-banner" role="status" hidden>
+    <strong id="orderingBannerTitle"></strong>
+    <span id="orderingBannerText"></span>
+  </section>
+
+  <main class="shop-layout">
+    <section class="catalog-panel">
+      <div class="catalog-heading">
+        <div>
+          <span class="section-kicker">现场制品</span>
+          <h2>制品一览</h2>
+        </div>
+        <span id="productCount" class="catalog-count">0 件制品</span>
+      </div>
+      <div class="toolbar">
+        <input id="searchInput" type="search" placeholder="搜索商品、作者、标签">
+        <select id="categoryFilter"><option value="">全部分类</option></select>
+        <select id="authorFilter"><option value="">全部作者</option></select>
+      </div>
+      <details id="bundlePromotions" class="bundle-promotions" hidden></details>
+      <div id="productGrid" class="product-grid"></div>
+    </section>
+
+    <aside class="cart-panel">
+      <div class="cart-heading">
+        <div>
+          <span class="section-kicker">本次点单</span>
+          <h2>购物车</h2>
+        </div>
+        <span id="cartCount" class="cart-count" hidden>0 件</span>
+      </div>
+      <div id="cartItems" class="cart-items empty">还没有选择商品</div>
+      <div id="cartPromotionStatus" class="cart-promotion-status" hidden></div>
+      <div class="cart-total">
+        <span id="cartTotalLabel">合计</span>
+        <strong id="cartTotal">¥0.00</strong>
+      </div>
+      <form id="checkoutForm" class="checkout-form">
+        <section id="onsiteAccessPanel" class="onsite-access-panel" hidden>
+          <div id="onsiteAccessPrompt">
+            <strong>现场下单验证</strong>
+            <p>请输入摊位屏幕上显示的四位下单码。</p>
+            <div class="onsite-code-entry">
+              <input id="onsiteCodeInput" type="tel" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="四位码" autocomplete="one-time-code">
+              <button id="onsiteVerifyBtn" class="ghost-btn" type="button">验证</button>
+            </div>
+          </div>
+          <div id="onsiteAccessGranted" class="onsite-access-granted" hidden>
+            <strong>现场验证已通过</strong>
+            <span id="onsiteAccessExpiry">可以继续完成本次点单</span>
+          </div>
+        </section>
+        <label>领取方式</label>
+        <div class="segmented">
+          <button type="button" class="active" data-receive="now">现在领取</button>
+          <button type="button" data-receive="later">稍后领取</button>
+        </div>
+        <label id="phoneLabel" hidden>联系电话
+          <input id="phoneInput" type="tel" inputmode="numeric" maxlength="11" pattern="[0-9]{11}" placeholder="请填写 11 位手机号">
+        </label>
+        <label id="tailLabel">手机号后四位
+          <input id="phoneTailInput" type="tel" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="用于取货核对">
+        </label>
+        <label id="pickupTimeLabel" hidden>预计领取时间
+          <select id="pickupTimeInput"></select>
+          <button id="clearPickupTime" class="ghost-btn" type="button">取消时间选择</button>
+        </label>
+        <label>支付方式</label>
+        <div class="segmented">
+          <button type="button" class="active" data-pay="wechat">微信</button>
+          <button type="button" data-pay="alipay">支付宝</button>
+          <button type="button" data-pay="cash">现金</button>
+        </div>
+        <label>备注
+          <input id="noteInput" type="text" placeholder="有特殊情况可以写这里">
+        </label>
+        <p class="small-muted">
+  提交订单不会自动付款。
+  请到收银台出示订单编号，确认后付款。
+        </p>
+        <button id="submitOrder" class="primary-btn" type="submit">提交订单，前往柜台付款</button>
+      </form>
+    </aside>
+  </main>
+
+  <dialog id="orderDialog" class="order-dialog">
+    <div id="orderResult"></div>
+    <div class="dialog-actions">
+      <button id="closeDialog" class="primary-btn" type="button">我已截图</button>
+    </div>
+  </dialog>
+
+  <button id="cartShortcut" class="cart-shortcut" type="button" hidden>
+    <span>查看购物车</span>
+    <strong id="shortcutTotal">¥0.00</strong>
+    <span id="shortcutCount" class="cart-shortcut-count">0</span>
+  </button>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/public/shop.js"></script>
+</body>
+</html>
