@@ -315,6 +315,7 @@ function calculateIpGiftProgress(lines) {
       const author = String(rule.trigger_author || "").trim();
       const threshold = Number(rule.threshold || 0);
 
+
       // 指定 IP 按 IP 计算；旧规则为空则按整单
       const spent = author
         ? (amounts.get(author) || 0)
@@ -326,17 +327,44 @@ function calculateIpGiftProgress(lines) {
          Number(rule.gift_product_id)
       );
 
+      const mode = rule.grant_mode || "once";
+
+const spentCents = Math.round(spent * 100);
+const thresholdCents = Math.round(threshold * 100);
+
+const grantCount = thresholdCents > 0
+  ? (
+      mode === "repeat"
+        ? Math.floor(spentCents / thresholdCents)
+        : (spentCents >= thresholdCents ? 1 : 0)
+    )
+  : 0;
+
+const totalGiftQuantity =
+  grantCount * Number(rule.gift_quantity || 1);
+
+const remaining = thresholdCents > 0
+  ? (
+      mode === "repeat"
+        ? (thresholdCents -
+            (spentCents % thresholdCents)) / 100
+        : Math.max(0, threshold - spent)
+    )
+  : 0;
+
       return {
-        author: author || "整单",
-        name: rule.name || "满额赠品",
-        spent,
-        threshold,
-        remaining: Math.max(0, threshold - spent),
-        eligible: threshold > 0 && spent >= threshold,
-        giftName: gift?.name || "指定赠品",
-        giftAvailable: Boolean(gift?.available),
-        giftQuantity: Number(rule.gift_quantity || 1),
-      };
+  author: author || "整单",
+  name: rule.name || "满额赠品",
+  grantMode: mode,
+  spent,
+  threshold,
+  remaining,
+  eligible: grantCount > 0,
+  grantCount,
+  giftName: gift?.name || "指定赠品",
+  giftAvailable: Boolean(gift?.available),
+  giftQuantity: totalGiftQuantity
+};
     })
     .filter(rule => rule.threshold > 0);
 }
@@ -501,10 +529,19 @@ if (!lines.length) {
       const giftHtml = ipGiftRules.map(rule => `
         <div class="cart-promotion-progress">
           <small>
-            ${rule.eligible
-              ? `🎁 已达满赠门槛：预计赠送 ${escapeHtml(rule.giftName)} × ${rule.giftQuantity}`
-              : `🎁 满 ${money(rule.threshold)} 赠礼，还差 ${money(rule.remaining)}`}
-          </small>
+  ${rule.grantMode === "repeat"
+    ? (
+        rule.eligible
+          ? `🎁 已累计获得：${escapeHtml(rule.giftName)} × ${rule.giftQuantity}；再消费 ${money(rule.remaining)} 可再送一件`
+          : `🎁 每满 ${money(rule.threshold)} 赠礼，还差 ${money(rule.remaining)}`
+      )
+    : (
+        rule.eligible
+          ? `🎁 已达特签门槛：预计 ${escapeHtml(rule.giftName)} × ${rule.giftQuantity}`
+          : `🎁 距离特签门槛还差 ${money(rule.remaining)}`
+      )
+  }
+</small>
         </div>
       `).join("");
 

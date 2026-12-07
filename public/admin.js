@@ -1502,6 +1502,23 @@ function renderPromotions() {
             ${promoAuthorOptions(rule.trigger_author || "")}
         </select>
       </label>
+
+<label class="promo-field">赠送方式
+  <select data-promo-field="grant_mode">
+    <option value="once"
+      ${(rule.grant_mode || "once") === "once"
+        ? "selected" : ""}>
+      消费达标，赠送一次
+    </option>
+
+    <option value="repeat"
+      ${rule.grant_mode === "repeat"
+        ? "selected" : ""}>
+      每满指定金额，重复赠送
+    </option>
+  </select>
+</label>
+
       <label class="promo-field">订单满额
         <input data-promo-field="threshold" type="number" min="0" step="0.01" value="${rule.threshold || ""}" placeholder="满多少元">
       </label>
@@ -1870,8 +1887,16 @@ async function savePromotions() {
 function addPromotion(type) {
   const data = currentPromotionDraft();
   if (type === "amount_gifts") {
-    data.amount_gifts.push({ name: "满额赠品", trigger_author: "", threshold: 0, gift_product_id: 0, gift_quantity: 1, active: true });
-  }
+  data.amount_gifts.push({
+    name: "满额赠品",
+    trigger_author: "",
+    grant_mode: "once",
+    threshold: 0,
+    gift_product_id: 0,
+    gift_quantity: 1,
+    active: true
+  });
+}
   if (type === "quantity_gifts") {
     data.quantity_gifts.push({ name: "买件赠品", trigger_type: "all", trigger_tag: "", trigger_product_ids: [], buy_quantity: 1, gift_product_id: 0, gift_quantity: 1, active: true });
   }
