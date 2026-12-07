@@ -678,6 +678,22 @@ function pickingProgress(order) {
 function orderActionButtons(order) {
   const actions = [];
 
+  // 仅允许已收款且未取消的订单打印
+  if (
+    order.order_status !== "cancelled" &&
+    ["verified", "cash_received"].includes(order.payment_status)
+  ) {
+    actions.push(`
+      <button
+        type="button"
+        class="ghost-btn"
+        data-print-order="${order.id}">
+        🖨 打印拣货小票
+      </button>
+    `);
+  }
+
+
 if (order.order_status === "new") {
 
   const inventoryState = order.inventory_state || "none";
@@ -751,6 +767,247 @@ if (order.order_status === "new") {
     actions.push(`<button class="ghost-btn danger-text" data-cancel-order="${order.id}">取消并释放库存</button>`);
   }
   return actions.join("");
+}
+
+function printOrderReceipt(orderId) {
+  const order = adminState.orders.find(
+    item => Number(item.id) === Number(orderId)
+  );
+
+  if (!order) {
+    alert("找不到订单，请先刷新订单看板");
+    return;
+  }
+
+  if (
+    order.order_status === "cancelled" ||
+    !["verified", "cash_received"].includes(order.payment_status)
+  ) {
+    alert("只有已确认收款、未取消的订单可以打印拣货小票");
+    return;
+  }
+
+  // iOS Safari：在用户点击按钮时直接打开窗口
+  const popup = window.open("", "_blank");
+
+  if (!popup) {
+    alert("无法打开小票预览，请允许 Safari 弹出窗口");
+    return;
+  }
+
+  popup.opener = null;
+
+  // 按 IP / 作者分组
+  const groups = new Map();
+
+  for (const item of (order.items || [])) {
+    const author = String(item.author || "").trim() || "未分类 IP";
+
+    if (!groups.has(author)) {
+      groups.set(author, []);
+    }
+
+    groups.get(author).push(item);
+  }
+
+  const groupHTML = [...groups.entries()]
+    .map(([author, items]) => `
+      <section class="group">
+        <h2>【${escapeHtml(author)}】</h2>
+
+        ${items.map(item => {
+          const isGift = isGiftItem(item);
+          const qty = Math.max(0, Number(item.quantity || 0));
+
+          return `
+            <div class="item">
+              <span class="check">□</span>
+
+              <div class="item-label">
+                ${isGift ? '<strong class="gift">★ 赠品</strong> ' : ''}
+                ${escapeHtml(item.name)} × ${qty}
+
+                ${isGift && item.promotion_name
+                  ? `<small>来自：${escapeHtml(item.promotion_name)}</small>`
+                  : ""}
+              </div>
+
+              <span class="item-money">
+                ${isGift
+                  ? "赠"
+                  : money(Number(item.price || 0) * qty)}
+              </span>
+            </div>
+          `;
+        }).join("")}
+      </section>
+    `).join("");
+
+  const discount = Math.max(0, Number(order.discount_total || 0));
+  const original = Number(order.subtotal ?? order.total ?? 0);
+  const total = Number(order.total || 0);
+  const boothName = adminState.settings.booth_name || "摊位点单";
+
+  const receipt = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>拣货小票 ${escapeHtml(order.pickup_code)}</title>
+
+<style>
+  * { box-sizing: border-box; }
+
+  body {
+    width: 48mm;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 5mm 1mm;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #111;
+    background: white;
+    overflow-wrap: anywhere;
+  }
+
+  h1 { margin: 0; font-size: 16px; text-align: center; }
+  h2 { font-size: 12px; margin: 8px 0 4px; }
+
+  .center { text-align: center; }
+  .sub { color: #444; font-size: 10px; }
+
+  .code {
+    font-size: 26px;
+    font-weight: 900;
+    letter-spacing: 1px;
+    margin: 3px 0;
+  }
+
+  .rule {
+    border: 0;
+    border-top: 1px dashed #777;
+    margin: 8px 0;
+  }
+
+  .group {
+    border-bottom: 1px dashed #777;
+    padding-bottom: 6px;
+  }
+
+  .item {
+    display: flex;
+    gap: 4px;
+    align-items: flex-start;
+    margin: 5px 0;
+  }
+
+  .check { font-size: 15px; line-height: 1; }
+  .item-label { flex: 1; min-width: 0; }
+  .item-label small { display: block; color: #555; }
+  .item-money { text-align: right; white-space: nowrap; font-size: 10px; }
+  .gift { font-size: 10px; }
+
+  .totals {
+    display: flex;
+    justify-content: space-between;
+    margin: 3px 0;
+  }
+
+  .total { font-size: 15px; font-weight: 900; }
+
+  .toolbar {
+    position: sticky;
+    top: 0;
+    width: 100%;
+    padding: 8px;
+    background: #eaf3ff;
+    border-radius: 8px;
+    margin-bottom: 12px;
+    text-align: center;
+  }
+
+  .toolbar button {
+    padding: 11px 16px;
+    font-size: 16px;
+    background: #397bdc;
+    color: white;
+    border: 0;
+    border-radius: 7px;
+    font-weight: 700;
+  }
+
+  @media print {
+    @page { margin: 0; }
+
+    body {
+      padding: 4mm 1mm;
+      width: 48mm;
+    }
+
+    .toolbar { display: none !important; }
+  }
+</style>
+</head>
+
+<body>
+<div class="toolbar">
+  <button type="button" onclick="window.print()">
+    🖨 点击打印（AirPrint）
+  </button>
+  <p class="sub">请先确认打印机和 iPhone / iPad 在同一 Wi-Fi</p>
+</div>
+
+<h1>${escapeHtml(boothName)}</h1>
+
+<div class="center sub">拣货小票 · 已核实收款</div>
+<div class="center code">${escapeHtml(order.pickup_code)}</div>
+<div class="center sub">下单：${escapeHtml(order.created_at || "")}</div>
+
+<hr class="rule">
+
+<div>领取方式：${escapeHtml(receiveText[order.receive_type] || "")}</div>
+<div>支付方式：${escapeHtml(methodText[order.payment_method] || "")}</div>
+
+${order.pickup_time
+  ? `<div>预约领取：${escapeHtml(order.pickup_time)}</div>`
+  : ""}
+
+<hr class="rule">
+
+${groupHTML || "<p>暂无商品明细</p>"}
+
+<div class="totals">
+  <span>商品原价</span>
+  <span>${money(original)}</span>
+</div>
+
+${discount > 0
+  ? `<div class="totals">
+       <span>优惠</span>
+       <span>-${money(discount)}</span>
+     </div>`
+  : ""}
+
+<div class="totals total">
+  <span>实收</span>
+  <span>${money(total)}</span>
+</div>
+
+${order.note
+  ? `<hr class="rule"><div>订单备注：${escapeHtml(order.note)}</div>`
+  : ""}
+
+<hr class="rule">
+
+<div class="center sub">逐项核对商品及赠品后交付</div>
+</body>
+</html>`;
+
+  popup.document.open();
+  popup.document.write(receipt);
+  popup.document.close();
 }
 
 function orderItemsMarkup(order, interactive = false) {
@@ -1905,6 +2162,7 @@ document.addEventListener("click", async (event) => {
   const pay = event.target.closest("[data-pay-status]");
   const reserve = event.target.closest("[data-reserve-order]");
   const confirmPayment = event.target.closest("[data-confirm-payment]");
+  const printOrder = event.target.closest("[data-print-order]");
   const claim = event.target.closest("[data-claim-order]");
   const transfer = event.target.closest("[data-transfer-order]");
   const release = event.target.closest("[data-release-order]");
@@ -1925,6 +2183,9 @@ document.addEventListener("click", async (event) => {
   const saveOpeningTime = event.target.closest("#savePreviewOpeningTime");
   const clearOpeningTime = event.target.closest("#clearPreviewOpeningTime");
   try {
+  if (printOrder) {
+  printOrderReceipt(printOrder.dataset.printOrder);
+}
     if (addTag) addTagToForm(addTag.dataset.addTag);
     if (reserve) {await reserveOrder(reserve.dataset.reserveOrder);}
     if (confirmPayment) {await confirmOrderPayment(confirmPayment.dataset.confirmPayment);}
