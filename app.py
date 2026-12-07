@@ -405,6 +405,11 @@ def clean_promotions(raw_value) -> dict:
             rule = {
                 "name": str(item.get("name") or "满额赠品").strip()[:40],
                 "trigger_author": str(item.get("trigger_author") or "").strip()[:40],
+                "grant_mode": (
+                    "repeat"
+                    if item.get("grant_mode") == "repeat"
+                    else "once"
+                ),
                 "threshold": money_value(item.get("threshold")),
                 "gift_product_id": int_value(item.get("gift_product_id")),
                 "gift_quantity": max(1, int_value(item.get("gift_quantity"))),
@@ -1580,55 +1585,85 @@ class BoothHandler(BaseHTTPRequestHandler):
             gift_items = []
             disabled_gift_ids: set[int] = set()
 
-            def claim_gift(rule: dict) -> sqlite3.Row | None:
+            def claim_gift(
+                    rule: dict,
+                    requested_quantity: int | None = None
+            ) -> sqlite3.Row | None:
                 product_id = int(rule["gift_product_id"])
-                quantity = int(rule["gift_quantity"])
+                quantity = (
+                    int(requested_quantity)
+                    if requested_quantity is not None
+                    else int(rule["gift_quantity"])
+                )
+
+                if quantity <= 0:
+                    return None
+
                 gift = gifts.get(product_id)
                 remaining = gift_stock_left.get(product_id, 0)
+
                 if not gift or not int(gift["active"]) or not int(gift["is_gift"]):
                     disabled_gift_ids.add(product_id)
                     return None
+
                 if remaining < quantity:
-                    if remaining <= 0:
-                        disabled_gift_ids.add(product_id)
                     return None
+
                 gift_stock_left[product_id] = remaining - quantity
-                if gift_stock_left[product_id] <= 0:
-                    disabled_gift_ids.add(product_id)
                 return gift
 
             # 【修改】满额赠品：按作者/IP 独立计算
-            for rule in promotions["amount_gifts"]:
 
+            for rule in promotions["amount_gifts"]:
                 if not rule["active"]:
                     continue
 
-                # 获取此条规则所属的 IP
-                trigger_author = rule.get("trigger_author", "")
+                trigger_author = str(
+                    rule.get("trigger_author") or ""
+                ).strip()
 
+                # 按指定 IP 计算；未指定则按整单计算
                 if trigger_author:
-                    # 指定 IP：仅累计该作者/IP 的消费金额
                     eligible_amount = amount_by_author.get(
                         trigger_author, 0.0
                     )
                 else:
-                    # 兼容旧规则：按照整单金额计算
                     eligible_amount = promotion_subtotal
 
-                # 判断当前规则是否达到赠品门槛
-                if eligible_amount < rule["threshold"]:
+                threshold = float(rule["threshold"])
+
+                if threshold <= 0:
                     continue
 
-                gift = claim_gift(rule)
+                # 金额转为分，避免浮点精度影响档位计算
+                spent_cents = round(eligible_amount * 100)
+                threshold_cents = round(threshold * 100)
+
+                if threshold_cents <= 0:
+                    continue
+
+                if rule.get("grant_mode", "once") == "repeat":
+                    # 每满门槛，增加一档
+                    grant_count = spent_cents // threshold_cents
+                else:
+                    # 达到门槛，只赠送一次
+                    grant_count = 1 if spent_cents >= threshold_cents else 0
+
+                if grant_count <= 0:
+                    continue
+
+                gift_quantity = grant_count * int(
+                    rule["gift_quantity"]
+                )
+
+                gift = claim_gift(rule, gift_quantity)
 
                 if gift:
-                    gift_items.append(
-                        (
-                            gift,
-                            rule["gift_quantity"],
-                            rule["name"]
-                        )
-                    )
+                    gift_items.append((
+                        gift,
+                        gift_quantity,
+                        rule["name"]
+                    ))
 
             # 未付款订单只是赠品预览，不在此处停用促销规则。
             # 最终能否分配赠品由收银预留时再次核对库存决定。
