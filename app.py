@@ -42,6 +42,7 @@ DB_LOCK = threading.Lock()
 ONSITE_ATTEMPTS_LOCK = threading.Lock()
 ONSITE_ATTEMPTS: dict[str, list[float]] = {}
 PRODUCT_MEDIA_PREFIX = "/api/media/products/"
+PRODUCT_DETAIL_MEDIA_PREFIX = "/api/media/product-details/"
 SETTING_MEDIA_PREFIX = "/api/media/settings/"
 MEDIA_SETTING_KEYS = {"logo", "wechat_qr", "alipay_qr"}
 PRIVATE_SETTING_KEYS = {"admin_password", "onsite_code_secret", "onsite_access_secret"}
@@ -110,6 +111,19 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            
+            
+CREATE TABLE IF NOT EXISTS product_images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL,
+    image TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (product_id) REFERENCES products(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_images_product
+ON product_images(product_id, sort_order, id);
+
 
             CREATE TABLE IF NOT EXISTS order_items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -630,12 +644,36 @@ def require_admin(handler: BaseHTTPRequestHandler) -> bool:
     return False
 
 
-def row_to_product(row: sqlite3.Row) -> dict:
+
+def row_to_product(
+    row: sqlite3.Row,
+    conn: sqlite3.Connection
+) -> dict:
     data = dict(row)
     data["active"] = bool(data["active"])
     data["is_gift"] = bool(data.get("is_gift", 0))
-    data["image"] = product_media_url(int(data["id"]), str(data.get("image") or ""))
+
+    data["image"] = product_media_url(
+        int(data["id"]),
+        str(data.get("image") or "")
+    )
+
+    details = conn.execute(
+        """
+        SELECT id FROM product_images
+        WHERE product_id = ?
+        ORDER BY sort_order, id
+        """,
+        (data["id"],)
+    ).fetchall()
+
+    data["detail_images"] = [
+        f"{PRODUCT_DETAIL_MEDIA_PREFIX}{item['id']}"
+        for item in details
+    ]
+
     return data
+
 
 
 def product_image_from_reference(conn: sqlite3.Connection, value: str) -> str:
@@ -649,6 +687,75 @@ def product_image_from_reference(conn: sqlite3.Connection, value: str) -> str:
         return ""
     row = conn.execute("SELECT image FROM products WHERE id = ?", (product_id,)).fetchone()
     return str(row["image"] or "") if row else ""
+
+
+def normalize_detail_images(conn, product_id, values):
+    if not isinstance(values, list) or len(values) > 4:
+        raise ValueError("每个商品最多允许 4 张详情图")
+
+    images = []
+
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("图片格式错误")
+
+        # 已保存过的图片：保留原始图片数据
+        if value.startswith(PRODUCT_DETAIL_MEDIA_PREFIX):
+            path = urlparse(value).path
+            raw_id = path.removeprefix(
+                PRODUCT_DETAIL_MEDIA_PREFIX
+            ).strip("/")
+
+            try:
+                image_id = int(raw_id)
+            except ValueError:
+                raise ValueError("详情图 ID 无效")
+
+            row = conn.execute(
+                """
+                SELECT image FROM product_images
+                WHERE id = ? AND product_id = ?
+                """,
+                (image_id, product_id)
+            ).fetchone()
+
+            if row is None:
+                raise ValueError("原详情图不存在，请刷新")
+
+            images.append(row["image"])
+
+        # 本次上传的新图片
+        elif value.startswith("data:image/"):
+            decoded = decode_media_value(value)
+
+            if decoded is None or len(decoded[1]) > 5 * 1024 * 1024:
+                raise ValueError("单张详情图不能超过 1.2MB")
+
+            images.append(value)
+
+        else:
+            raise ValueError("不支持的详情图格式")
+
+    return images
+
+
+def save_detail_images(conn, product_id, images):
+    conn.execute(
+        "DELETE FROM product_images WHERE product_id = ?",
+        (product_id,)
+    )
+
+    conn.executemany(
+        """
+        INSERT INTO product_images
+        (product_id, image, sort_order)
+        VALUES (?, ?, ?)
+        """,
+        [
+            (product_id, image, index)
+            for index, image in enumerate(images)
+        ]
+    )
 
 
 def decode_media_value(value: str) -> tuple[str, bytes] | None:
@@ -673,7 +780,7 @@ def list_products(conn: sqlite3.Connection, admin: bool = False) -> list[dict]:
     if not admin:
         query += " WHERE active = 1 AND is_gift = 0"
     query += " ORDER BY is_gift, CASE WHEN stock <= 0 THEN 1 ELSE 0 END, category, author, id DESC"
-    return [row_to_product(row) for row in conn.execute(query).fetchall()]
+    return [row_to_product(row, conn) for row in conn.execute(query).fetchall()]
 
 
 def generate_pickup_code(conn: sqlite3.Connection) -> str:
@@ -907,6 +1014,8 @@ class BoothHandler(BaseHTTPRequestHandler):
             return self.serve_file("onsite.html")
         if path.startswith("/public/"):
             return self.serve_file(path.removeprefix("/public/"))
+        if path.startswith(PRODUCT_DETAIL_MEDIA_PREFIX):
+            return self.serve_product_detail_media(path)
         if path.startswith(PRODUCT_MEDIA_PREFIX):
             return self.serve_product_media(path)
         if path.startswith(SETTING_MEDIA_PREFIX):
@@ -1158,6 +1267,31 @@ class BoothHandler(BaseHTTPRequestHandler):
             row = conn.execute("SELECT image FROM products WHERE id = ?", (product_id,)).fetchone()
         if not row:
             return write_json(self, 404, {"error": "图片不存在"})
+        self.serve_media_value(str(row["image"] or ""))
+
+    def serve_product_detail_media(self, path: str) -> None:
+        try:
+            image_id = int(
+                path.removeprefix(
+                    PRODUCT_DETAIL_MEDIA_PREFIX
+                ).strip("/")
+            )
+        except ValueError:
+            return write_json(
+                self, 404, {"error": "图片不存在"}
+            )
+
+        with DB_LOCK, connect() as conn:
+            row = conn.execute(
+                "SELECT image FROM product_images WHERE id = ?",
+                (image_id,)
+            ).fetchone()
+
+        if row is None:
+            return write_json(
+                self, 404, {"error": "图片不存在"}
+            )
+
         self.serve_media_value(str(row["image"] or ""))
 
     def serve_setting_media(self, path: str) -> None:
@@ -1847,8 +1981,15 @@ class BoothHandler(BaseHTTPRequestHandler):
                 """,
                 (*fields, stamp, stamp),
             )
-            conn.commit()
             product_id = cur.lastrowid
+
+            detail_images = normalize_detail_images(
+                conn, product_id, payload.get("detail_images", [])
+            )
+
+            save_detail_images(conn, product_id, detail_images)
+
+            conn.commit()
         write_json(self, 201, {"ok": True, "id": product_id})
 
     def update_product(self, product_id: int) -> None:
@@ -1865,8 +2006,18 @@ class BoothHandler(BaseHTTPRequestHandler):
                 """,
                 (*fields, stamp, product_id),
             )
+            product = conn.execute(
+                "SELECT id FROM products WHERE id = ?",
+                (product_id,)
+            ).fetchone()
+
+            if product and "detail_images" in payload:
+                detail_images = normalize_detail_images(
+                    conn, product_id, payload["detail_images"]
+                )
+                save_detail_images(conn, product_id, detail_images)
+
             conn.commit()
-            product = conn.execute("SELECT id FROM products WHERE id = ?", (product_id,)).fetchone()
         if not product:
             return write_json(self, 404, {"error": "商品不存在"})
         write_json(self, 200, {"ok": True, "id": product_id})
