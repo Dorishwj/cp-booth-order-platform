@@ -463,8 +463,14 @@ function renderProducts() {
     const tags = [product.category, product.author, product.tags].filter(Boolean).join(" · ");
     return `
       <article class="product-card ${soldOut ? "sold-out" : ""}">
-        <div class="product-media">
-          ${productImage(product)}
+        <div
+  class="product-media"
+  data-product-gallery="${product.id}"
+  role="button"
+  tabindex="0"
+  aria-label="查看${escapeHtml(product.name)}的商品图片"
+>
+  ${productImage(product)}
           ${inCart ? `<div class="in-cart-badge">已选 ${inCart}</div>` : ""}
           ${bundledProductIds.has(product.id) && !soldOut ? `<span class="bundle-badge">可成套</span>` : ""}
           ${soldOut ? `<span class="sold-out-badge">已售罄</span>` : ""}
@@ -989,3 +995,199 @@ setupPickupTimes();
 load().catch((error) => alert(error.message || "页面加载失败，请刷新后重试"));
 setInterval(refreshOrderingStatus, 5000);
 setInterval(updateOnsiteAccessCountdown, 1000);
+
+/* ============================
+   商品多图相册
+============================ */
+
+// 当前展示第几张图片
+let galleryIndex = 0;
+
+// 当前商品的全部图片地址
+let galleryUrls = [];
+
+// 打开商品相册
+function openProductGallery(productId) {
+
+  // 1. 根据商品 ID 找到商品
+  const product = state.products.find(
+    p => Number(p.id) === Number(productId)
+  );
+
+  if (!product) return;
+
+  // 2. 合并主图和详情图
+  galleryUrls = [
+    product.image,
+    ...(product.detail_images || [])
+  ].filter(Boolean);
+
+  if (!galleryUrls.length) {
+    showToast("该商品暂无图片");
+    return;
+  }
+
+  galleryIndex = 0;
+
+  // 3. 查找相册弹窗
+  let dialog = document.querySelector(
+    "#productGalleryDialog"
+  );
+
+  // 4. 如果弹窗不存在，创建弹窗
+  if (!dialog) {
+
+    dialog = document.createElement("dialog");
+
+    dialog.id = "productGalleryDialog";
+    dialog.className = "product-gallery-dialog";
+
+    dialog.innerHTML = `
+      <button
+        type="button"
+        class="gallery-close"
+        aria-label="关闭相册">
+        ×
+      </button>
+
+      <img
+        class="gallery-large-image"
+        alt="商品详情图片"
+      >
+
+      <div class="gallery-controls">
+
+        <button
+          type="button"
+          class="gallery-prev">
+          上一张
+        </button>
+
+        <span class="gallery-count"></span>
+
+        <button
+          type="button"
+          class="gallery-next">
+          下一张
+        </button>
+
+      </div>
+    `;
+
+    document.body.appendChild(dialog);
+
+    // 关闭按钮
+    dialog.querySelector(".gallery-close")
+      .addEventListener("click", () => {
+        dialog.close();
+      });
+
+    // 上一张
+    dialog.querySelector(".gallery-prev")
+      .addEventListener("click", () => {
+        showGalleryImage(galleryIndex - 1);
+      });
+
+    // 下一张
+    dialog.querySelector(".gallery-next")
+      .addEventListener("click", () => {
+        showGalleryImage(galleryIndex + 1);
+      });
+
+    // 点击弹窗外部关闭
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) {
+        dialog.close();
+      }
+    });
+  }
+
+  // 5. 显示第一张图片
+  showGalleryImage(0);
+
+  // 6. 打开弹窗
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+}
+
+// 显示相册中指定的图片
+function showGalleryImage(index) {
+
+  if (!galleryUrls.length) return;
+
+  // 自动循环切换
+  galleryIndex = (
+    index + galleryUrls.length
+  ) % galleryUrls.length;
+
+  const dialog = document.querySelector(
+    "#productGalleryDialog"
+  );
+
+  if (!dialog) return;
+
+  // 更新大图
+  const image = dialog.querySelector(
+    ".gallery-large-image"
+  );
+
+  image.src = galleryUrls[galleryIndex];
+
+  // 更新图片计数，如 2 / 4
+  const count = dialog.querySelector(
+    ".gallery-count"
+  );
+
+  count.textContent =
+    `${galleryIndex + 1} / ${galleryUrls.length}`;
+}
+
+// 点击商品图片，打开对应相册
+document.addEventListener("click", (event) => {
+
+  const media = event.target.closest(
+    "[data-product-gallery]"
+  );
+
+  if (!media) return;
+
+  openProductGallery(
+    media.dataset.productGallery
+  );
+});
+
+// 支持 Enter、空格打开相册，以及方向键切图
+document.addEventListener("keydown", (event) => {
+
+  const media = event.target.closest?.(
+    "[data-product-gallery]"
+  );
+
+  // 回车或空格打开
+  if (
+    media &&
+    (event.key === "Enter" || event.key === " ")
+  ) {
+    event.preventDefault();
+
+    openProductGallery(
+      media.dataset.productGallery
+    );
+  }
+
+  // 相册打开后，左右方向键切图
+  const dialog = document.querySelector(
+    "#productGalleryDialog"
+  );
+
+  if (!dialog?.open) return;
+
+  if (event.key === "ArrowLeft") {
+    showGalleryImage(galleryIndex - 1);
+  }
+
+  if (event.key === "ArrowRight") {
+    showGalleryImage(galleryIndex + 1);
+  }
+});

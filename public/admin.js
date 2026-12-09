@@ -5,6 +5,7 @@ const adminState = {
   lastOrderId: 0,
   soundOn: true,
   editingImage: "",
+  editingDetailImages: [],
   settingImages: {},
   mounted: false,
   settingsDirty: false,
@@ -224,12 +225,12 @@ function imageFromDataUrl(value) {
   });
 }
 
-async function compressImageDataUrl(value, targetBytes = 850 * 1024, maxDimension = 1600) {
+async function compressImageDataUrl(value, targetBytes = 3 * 1024 * 1024, maxDimension = 2400) {
   const image = await imageFromDataUrl(value);
   const initialScale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
   let width = Math.max(1, Math.round(image.naturalWidth * initialScale));
   let height = Math.max(1, Math.round(image.naturalHeight * initialScale));
-  let quality = 0.86;
+  let quality = 0.94;
   let best = value;
   for (let attempt = 0; attempt < 7; attempt += 1) {
     const canvas = document.createElement("canvas");
@@ -242,8 +243,8 @@ async function compressImageDataUrl(value, targetBytes = 850 * 1024, maxDimensio
     const compressed = canvas.toDataURL("image/webp", quality);
     if (dataUrlByteLength(compressed) < dataUrlByteLength(best)) best = compressed;
     if (dataUrlByteLength(best) <= targetBytes) break;
-    if (quality > 0.62) {
-      quality -= 0.08;
+    if (quality > 0.82) {
+      quality -= 0.04;
     } else {
       width = Math.max(1, Math.round(width * 0.82));
       height = Math.max(1, Math.round(height * 0.82));
@@ -255,11 +256,23 @@ async function compressImageDataUrl(value, targetBytes = 850 * 1024, maxDimensio
 async function fileToDataUrl(input) {
   const file = input.files && input.files[0];
   if (!file) return "";
-  const original = await readFileAsDataUrl(file);
-  if (file.size <= 1024 * 1024) return original;
-  const compressed = await compressImageDataUrl(original);
-  showAdminToast(`图片已自动压缩为 ${Math.ceil(dataUrlByteLength(compressed) / 1024)}KB`);
-  return compressed;
+
+const original = await readFileAsDataUrl(file);
+
+// 3MB 以内直接使用原图
+if (file.size <= 3 * 1024 * 1024) {
+  return original;
+}
+
+// 大于 3MB 才尝试高质量压缩
+const compressed = await compressImageDataUrl(
+  original,
+  3 * 1024 * 1024,
+  2400
+);
+
+return compressed;
+
 }
 
 async function mediaUrlToDataUrl(url) {
@@ -456,6 +469,24 @@ function mountAdminView() {
               <input id="productImage" type="file" accept="image/*">
               <span class="form-hint">建议上传实体图，尽量压缩到 1MB 以内。</span>
             </label>
+
+<label class="wide-field product-image-field">
+  商品详情图（最多 4 张）
+  <input
+    id="productDetailImages"
+    type="file"
+    accept="image/*"
+    multiple
+  >
+  <span class="form-hint">
+    可以一次选择多张，编辑商品时保留已有详情图。
+  </span>
+  <div
+    id="productDetailPreview"
+    class="product-detail-preview">
+  </div>
+</label>
+
             <div class="product-form-actions">
               <div class="product-form-flags">
                 <label class="check-row"><input id="productActive" type="checkbox" checked> 上架</label>
@@ -1250,6 +1281,38 @@ function renderSales() {
   renderSalesOrders(orderList, adminState.sales.orders || []);
 }
 
+function renderDetailImagePreview() {
+  const container = document.querySelector("#productDetailPreview");
+
+  if (!container) return;
+
+  const images = adminState.editingDetailImages || [];
+
+  if (images.length === 0) {
+    container.innerHTML = `
+      <p class="form-hint">暂无详情图，可以上传最多 4 张。</p>
+    `;
+    return;
+  }
+
+  container.innerHTML = images.map((image, index) => `
+    <div class="detail-preview-item">
+      <img
+        src="${escapeHtml(image)}"
+        alt="商品详情图 ${index + 1}"
+      >
+
+      <button
+        type="button"
+        class="detail-image-remove"
+        data-remove-detail-image="${index}">
+        × 删除
+      </button>
+    </div>
+  `).join("");
+}
+
+
 function fillProductForm(product) {
   document.querySelector("#productId").value = product?.id || "";
   document.querySelector("#productName").value = product?.name || "";
@@ -1263,6 +1326,13 @@ function fillProductForm(product) {
   document.querySelector("#productActive").checked = product?.active ?? true;
   document.querySelector("#productImage").value = "";
   adminState.editingImage = product?.image || "";
+  adminState.editingDetailImages = [
+  ...(product?.detail_images || [])
+];
+
+document.querySelector("#productDetailImages").value = "";
+
+renderDetailImagePreview();
 }
 
 function copyProductToForm(product) {
@@ -1764,10 +1834,64 @@ async function setSelectedProductsActive(active) {
   await loadAll(false);
 }
 
+async function collectNewDetailImages() {
+  // 1. 获取原来已经保存的详情图
+  const existingImages = [
+    ...(adminState.editingDetailImages || [])
+  ];
+
+  // 2. 获取本次新选择的图片
+  const input = document.querySelector("#productDetailImages");
+  const files = Array.from(input?.files || []);
+
+  // 3. 限制最多 4 张详情图
+  if (existingImages.length + files.length > 4) {
+    throw new Error(
+      `商品最多只能有 4 张详情图，当前已有 ${existingImages.length} 张，本次选择了 ${files.length} 张`
+    );
+  }
+
+  // 4. 逐张读取新图片
+  const newImages = [];
+
+  for (const file of files) {
+    if (!file.type.startsWith("image/")) {
+      throw new Error(`文件 ${file.name} 不是图片`);
+    }
+
+    // 使用浏览器 FileReader 转为 Base64
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(
+        new Error(`图片读取失败：${file.name}`)
+      );
+
+      reader.readAsDataURL(file);
+    });
+
+    const compressed = dataUrlByteLength(dataUrl) > 850 * 1024
+  ? await compressImageDataUrl(dataUrl)
+  : dataUrl;
+
+if (dataUrlByteLength(compressed) > 1_200_000) {
+  throw new Error(`图片 ${file.name} 太大，请压缩后上传`);
+}
+
+newImages.push(compressed);
+  }
+
+  // 5. 合并旧图和新图
+  return [...existingImages, ...newImages];
+}
+
+
 async function saveProduct(event) {
   event.preventDefault();
   try {
     const image = await fileToDataUrl(document.querySelector("#productImage")) || adminState.editingImage;
+    const detailImages = await collectNewDetailImages();
     const payload = {
       name: document.querySelector("#productName").value,
       price: Number(document.querySelector("#productPrice").value),
@@ -1777,6 +1901,7 @@ async function saveProduct(event) {
       author: document.querySelector("#productAuthor").value,
       tags: document.querySelector("#productTags").value,
       image,
+      detail_images: detailImages,
       is_gift: Boolean(document.querySelector("#productGift")?.checked),
       active: document.querySelector("#productActive").checked,
     };
@@ -2207,6 +2332,27 @@ document.addEventListener("click", async (event) => {
   const rotateCode = event.target.closest("#rotateOnsiteCode");
   const saveOpeningTime = event.target.closest("#savePreviewOpeningTime");
   const clearOpeningTime = event.target.closest("#clearPreviewOpeningTime");
+
+const removeButton = event.target.closest(
+  "[data-remove-detail-image]"
+);
+
+// 只有点击详情图删除按钮时才执行
+if (removeButton) {
+  const index = Number(removeButton.dataset.removeDetailImage);
+
+  if (
+    Number.isInteger(index) &&
+    index >= 0 &&
+    index < adminState.editingDetailImages.length
+  ) {
+    adminState.editingDetailImages.splice(index, 1);
+    renderDetailImagePreview();
+  }
+
+  return;
+}
+
   try {
   if (printOrder) {
   printOrderReceipt(printOrder.dataset.printOrder);
@@ -2306,3 +2452,49 @@ loadLoginStaffChoices()
     console.error(error);
     document.querySelector("#loginView").hidden = false;
   });
+
+
+// 选择详情图后，立即显示新图片预览
+document.addEventListener("change", async (event) => {
+  if (event.target.id !== "productDetailImages") return;
+
+  const files = [...event.target.files];
+
+  const existingCount =
+    adminState.editingDetailImages.length;
+
+  if (existingCount + files.length > 4) {
+    alert("每件商品最多 4 张详情图");
+    event.target.value = "";
+    return;
+  }
+
+  // 先显示已经保存的详情图
+  renderDetailImagePreview();
+
+  const container = document.querySelector(
+    "#productDetailPreview"
+  );
+
+  if (!container) return;
+
+  // 临时预览新选择的图片，不重复添加到保存数组
+  for (const file of files) {
+    if (!file.type.startsWith("image/")) continue;
+
+    const src = await readFileAsDataUrl(file);
+
+    const item = document.createElement("div");
+    item.className = "detail-preview-item";
+
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = file.name;
+
+    const note = document.createElement("small");
+    note.textContent = "新图片 · 保存后生效";
+
+    item.append(img, note);
+    container.appendChild(item);
+  }
+});
